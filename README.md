@@ -1,0 +1,11 @@
+# Notified
+Bot Twitch, alertes et widgets de stream en Rust (GPUI). Licence MIT.
+
+`cargo run --release` (Docker requis pour le JS).
+
+- Connexion : pseudo du bot, chaîne, jeton OAuth (`chat:read chat:edit`). Stocké en clair dans le dossier de config.
+- Règles : déclencheur `!commande`, `sub`, `resub`, `gift` ou `raid`. Variables `{user}`, `{args}`.
+- JS : la sortie de `console.log` part dans le chat ; lire `process.env.USER` et `process.env.ARGS`. Conteneur sans réseau.
+- OBS : source navigateur sur http://127.0.0.1:4747 (activer « Contrôler l'audio via OBS »).
+
+Pas encore : follows (EventSub).
