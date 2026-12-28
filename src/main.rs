@@ -4,7 +4,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{button::*, input::{Input, InputState}, *};
 use std::time::{Duration, Instant};
 
-const LABELS: [&str; 10] = ["Déclencheur (!discord, sub, resub, gift, raid)", "Réponse chat", "Texte de l'alerte", "Couleur du texte", "Couleur du fond", "Taille (px)", "Durée (s)", "Fichier son", "Requête web (URL)", "Code Node.js"];
+const LABELS: [&str; 14] = ["Déclencheur (!discord, follow, sub, resub, gift, raid, bits)", "Réponse chat", "Texte de l'alerte", "Couleur du texte", "Couleur du fond", "Taille (px)", "Durée (s)", "Fichier son", "Requête web (URL)", "Code Node.js", "Image ou GIF (URL https)", "Animation (fondu, pop, glisse)", "Position (haut, centre, bas)", "Police"];
 
 struct Ui { st: Shared, tab: usize, edit: Option<usize>, rule: Vec<Entity<InputState>>, conn: Vec<Entity<InputState>>, minutes: Entity<InputState>, goal: Entity<InputState>, chrono: Option<Instant>, elapsed: Duration, timer: Option<Instant> }
 
@@ -23,6 +23,7 @@ impl Ui {
         st.lock().unwrap().cfg = Config::load();
         overlay(st.clone());
         twitch(st.clone());
+        follows(st.clone());
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             if this.update(cx, |_, cx| cx.notify()).is_err() { break; }
@@ -37,13 +38,13 @@ impl Ui {
     fn open(&mut self, i: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.edit = i;
         let r = i.and_then(|i| self.st.lock().unwrap().cfg.rules.get(i).cloned()).unwrap_or_default();
-        let v = [r.trigger, r.reply, r.alert, r.color, r.bg, r.size, r.secs, r.sound, r.url, r.js];
+        let v = [r.trigger, r.reply, r.alert, r.color, r.bg, r.size, r.secs, r.sound, r.url, r.js, r.image, r.anim, r.pos, r.font];
         for (e, v) in self.rule.iter().zip(v) { e.update(cx, |s, cx| s.set_value(v, window, cx)); }
         cx.notify();
     }
     fn form(&self, cx: &App) -> Rule {
         let v = |i: usize| self.rule[i].read(cx).value().trim().to_string();
-        Rule { trigger: v(0), reply: v(1), alert: v(2), color: v(3), bg: v(4), size: v(5), secs: v(6), sound: v(7), url: v(8), js: v(9) }
+        Rule { trigger: v(0), reply: v(1), alert: v(2), color: v(3), bg: v(4), size: v(5), secs: v(6), sound: v(7), url: v(8), js: v(9), image: v(10), anim: v(11), pos: v(12), font: v(13) }
     }
 }
 
@@ -55,7 +56,7 @@ impl Render for Ui {
         }));
         let body = match self.tab {
             0 => {
-                let (subs, log) = { let s = self.st.lock().unwrap(); (s.subs, s.log.clone()) };
+                let (subs, follows, log) = { let s = self.st.lock().unwrap(); (s.subs, s.follows, s.log.clone()) };
                 let run = self.elapsed + self.chrono.map_or(Duration::ZERO, |t| t.elapsed());
                 let left = self.timer.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()));
                 let goal = self.goal.read(cx).value().to_string();
@@ -67,6 +68,7 @@ impl Render for Ui {
                             .child(Button::new("rz").label("Remise à zéro").on_click(cx.listener(|t, _, _, cx| { t.chrono = None; t.elapsed = Duration::ZERO; cx.notify() }))))
                         .child(card("Minuteur", hms(left)).child(Input::new(&self.minutes))
                             .child(Button::new("mt").label("Lancer").on_click(cx.listener(|t, _, _, cx| { let m = t.minutes.read(cx).value().parse::<u64>().unwrap_or(0).min(1440); t.timer = Some(Instant::now() + Duration::from_secs(m * 60)); cx.notify() }))))
+                        .child(card("Follows (cette session)", follows.to_string()))
                         .child(card("Subs (cette session)", format!("{subs} / {goal}")).child(Input::new(&self.goal))))
                     .children(log.into_iter().map(|l| div().child(l)))
             }

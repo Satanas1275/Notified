@@ -3,7 +3,7 @@ use std::{collections::HashMap, io::*, net::*, process::Command, sync::{mpsc, Ar
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
-pub struct Rule { pub trigger: String, pub reply: String, pub alert: String, pub color: String, pub bg: String, pub size: String, pub secs: String, pub sound: String, pub url: String, pub js: String }
+pub struct Rule { pub trigger: String, pub reply: String, pub alert: String, pub color: String, pub bg: String, pub size: String, pub secs: String, pub sound: String, pub url: String, pub js: String, pub image: String, pub anim: String, pub pos: String, pub font: String }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
@@ -20,7 +20,7 @@ impl Config {
 }
 
 #[derive(Default)]
-pub struct State { pub cfg: Config, pub log: Vec<String>, pub subs: u32, n: u64, event: serde_json::Value, sound: String }
+pub struct State { pub cfg: Config, pub log: Vec<String>, pub subs: u32, pub follows: u32, chat: Option<mpsc::Sender<String>>, n: u64, event: serde_json::Value, sound: String }
 pub type Shared = Arc<Mutex<State>>;
 
 impl State { pub fn log(&mut self, s: impl Into<String>) { self.log.insert(0, s.into()); self.log.truncate(50); } }
@@ -30,13 +30,13 @@ pub fn fire(st: &Shared, r: Rule, user: String, args: String, tx: mpsc::Sender<S
     std::thread::spawn(move || {
         let fill = |s: &str| s.replace("{user}", &user).replace("{args}", &args);
         if !r.reply.is_empty() { let _ = tx.send(fill(&r.reply)); }
-        if !r.alert.is_empty() || !r.sound.is_empty() {
+        if !r.alert.is_empty() || !r.sound.is_empty() || !r.image.is_empty() {
             let mut s = st.lock().unwrap();
             s.n += 1;
             s.sound = r.sound.clone();
             let or = |v: &str, d: &str| if v.is_empty() { d.to_string() } else { v.to_string() };
             s.event = serde_json::json!({"n": s.n, "text": fill(&r.alert), "color": or(&r.color, "#fff"), "bg": or(&r.bg, "#222"),
-                "size": r.size.parse::<u32>().unwrap_or(36), "secs": r.secs.parse::<u32>().unwrap_or(5), "sound": !r.sound.is_empty()});
+                "size": r.size.parse::<u32>().unwrap_or(36), "secs": r.secs.parse::<u32>().unwrap_or(5), "sound": !r.sound.is_empty(), "image": r.image, "anim": r.anim, "pos": r.pos, "font": r.font});
         }
         if !r.url.is_empty() {
             let enc = |v: &str| v.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
@@ -94,6 +94,7 @@ fn session(st: &Shared) -> std::result::Result<(), Box<dyn std::error::Error>> {
     write!(s, "CAP REQ :twitch.tv/tags twitch.tv/commands\r\nPASS oauth:{}\r\nNICK {}\r\nJOIN #{chan}\r\n", c.token.trim_start_matches("oauth:"), c.bot.to_lowercase())?;
     st.lock().unwrap().log(format!("Connexion à #{chan}"));
     let (tx, rx) = mpsc::channel::<String>();
+    st.lock().unwrap().chat = Some(tx.clone());
     let mut pending = Vec::new();
     let mut last: HashMap<String, Instant> = HashMap::new();
     loop {
@@ -120,8 +121,10 @@ fn session(st: &Shared) -> std::result::Result<(), Box<dyn std::error::Error>> {
             let (trigger, args) = if rest.contains(" PRIVMSG ") {
                 let text = rest.split_once(" :").map_or("", |x| x.1);
                 let (cmd, args) = text.split_once(' ').unwrap_or((text, ""));
-                if !cmd.starts_with('!') { continue; }
-                (cmd.to_lowercase(), args.to_string())
+                let bits = tag("bits");
+                if !bits.is_empty() { ("bits".to_string(), bits) }
+                else if cmd.starts_with('!') { (cmd.to_lowercase(), args.to_string()) }
+                else { continue }
             } else if rest.contains(" USERNOTICE ") {
                 let kind = match tag("msg-id").as_str() { "sub" => "sub", "resub" => "resub", "subgift" => "gift", "raid" => "raid", _ => continue };
                 if kind != "raid" { st.lock().unwrap().subs += 1; }
@@ -138,6 +141,61 @@ fn session(st: &Shared) -> std::result::Result<(), Box<dyn std::error::Error>> {
                 st.lock().unwrap().log(format!("{user} : {trigger}"));
                 fire(st, r, user, args, tx.clone());
             }
+        }
+    }
+}
+
+pub fn follows(st: Shared) {
+    std::thread::spawn(move || loop {
+        if let Err(e) = eventsub(&st) { st.lock().unwrap().log(format!("Follows : {e}")); }
+        std::thread::sleep(Duration::from_secs(15));
+    });
+}
+
+fn json(r: ureq::Response) -> std::result::Result<serde_json::Value, Box<dyn std::error::Error>> { Ok(serde_json::from_reader(r.into_reader())?) }
+
+fn eventsub(st: &Shared) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let c = st.lock().unwrap().cfg.clone();
+    if c.token.is_empty() || c.channel.is_empty() { return Ok(()); }
+    let token = c.token.trim_start_matches("oauth:");
+    let me = json(ureq::get("https://id.twitch.tv/oauth2/validate").set("Authorization", &format!("OAuth {token}")).timeout(Duration::from_secs(10)).call()?)?;
+    if !me["scopes"].as_array().is_some_and(|a| a.iter().any(|s| s == "moderator:read:followers")) { return Err("le jeton n'a pas le droit moderator:read:followers".into()); }
+    let id = me["client_id"].as_str().unwrap_or_default();
+    let auth = format!("Bearer {token}");
+    let chan = c.channel.trim_start_matches('#').to_lowercase();
+    let users = json(ureq::get("https://api.twitch.tv/helix/users").query("login", &chan).set("Authorization", &auth).set("Client-Id", id).timeout(Duration::from_secs(10)).call()?)?;
+    let broadcaster = users["data"][0]["id"].as_str().ok_or("chaîne introuvable")?.to_string();
+    let (mut ws, _) = tungstenite::connect("wss://eventsub.wss.twitch.tv/ws")?;
+    if let tungstenite::stream::MaybeTlsStream::NativeTls(s) = ws.get_ref() { s.get_ref().set_read_timeout(Some(Duration::from_secs(30)))?; }
+    loop {
+        let msg = ws.read()?;
+        {
+            let s = st.lock().unwrap();
+            if s.cfg.token != c.token || s.cfg.channel != c.channel { return Ok(()); }
+        }
+        if !msg.is_text() { continue; }
+        let v: serde_json::Value = serde_json::from_str(msg.to_text()?)?;
+        match v["metadata"]["message_type"].as_str() {
+            Some("session_welcome") => {
+                let body = serde_json::json!({"type": "channel.follow", "version": "2",
+                    "condition": {"broadcaster_user_id": broadcaster, "moderator_user_id": me["user_id"]},
+                    "transport": {"method": "websocket", "session_id": v["payload"]["session"]["id"]}});
+                ureq::post("https://api.twitch.tv/helix/eventsub/subscriptions").set("Authorization", &auth).set("Client-Id", id)
+                    .set("Content-Type", "application/json").timeout(Duration::from_secs(8)).send_string(&body.to_string())?;
+                st.lock().unwrap().log("Follows : abonné aux événements");
+            }
+            Some("notification") => {
+                let user = v["payload"]["event"]["user_name"].as_str().unwrap_or("quelqu'un").to_string();
+                let (rule, tx) = {
+                    let mut s = st.lock().unwrap();
+                    s.follows += 1;
+                    s.log(format!("{user} : follow"));
+                    (s.cfg.rules.iter().find(|r| r.trigger.eq_ignore_ascii_case("follow")).cloned(), s.chat.clone())
+                };
+                if let Some(r) = rule { fire(st, r, user, String::new(), tx.unwrap_or_else(|| mpsc::channel().0)); }
+            }
+            Some("session_reconnect") => return Ok(()),
+            _ => {}
         }
     }
 }
