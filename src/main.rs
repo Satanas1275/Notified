@@ -1,5 +1,5 @@
-mod core;
-use crate::core::*;
+mod bot;
+use crate::bot::*;
 use gpui::{prelude::*, *};
 use gpui_component::{button::*, input::{Input, InputState}, *};
 use std::time::{Duration, Instant};
