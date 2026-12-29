@@ -27,6 +27,7 @@ impl Ui {
         overlay(st.clone());
         twitch(st.clone());
         follows(st.clone());
+        refresher(st.clone());
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             if this.update(cx, |_, cx| cx.notify()).is_err() { break; }
@@ -35,6 +36,7 @@ impl Ui {
         let mut conn = vec![input("Pseudo du bot", &c.bot, window, cx), input("Chaîne", &c.channel, window, cx)];
         let token = c.token.clone();
         conn.push(cx.new(|cx| { let mut i = InputState::new(window, cx).placeholder("Jeton OAuth").masked(true); i.set_value(token, window, cx); i }));
+        conn.push(input("Client ID de ton application Twitch", &c.client_id, window, cx));
         let rule = LABELS.iter().map(|l| input(l, "", window, cx)).collect();
         Ui { st, tab: 0, edit: None, off: false, rule, conn, minutes: input("Minutes", "5", window, cx), goal: input("Objectif de subs", "10", window, cx), chrono: None, elapsed: Duration::ZERO, timer: None }
     }
@@ -80,6 +82,8 @@ impl Ui {
 
 impl Render for Ui {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let url = self.st.lock().unwrap().open.take();
+        if let Some(u) = url { cx.open_url(&u); }
         let tabs = h_flex().gap_2().children(["En direct", "Règles", "Connexion"].into_iter().enumerate().map(|(i, n)| {
             let b = Button::new(("tab", i)).label(n).on_click(cx.listener(move |t, _, _, cx| { t.tab = i; cx.notify() }));
             if i == self.tab { b.primary() } else { b }
@@ -144,8 +148,19 @@ impl Render for Ui {
                 .child(Button::new("co").primary().label("Enregistrer et connecter").on_click(cx.listener(|t, _, _, cx| {
                     let v: Vec<String> = t.conn.iter().map(|e| e.read(cx).value().trim().to_string()).collect();
                     let mut s = t.st.lock().unwrap();
-                    s.cfg.bot = v[0].clone(); s.cfg.channel = v[1].clone(); s.cfg.token = v[2].clone();
+                    if !v[0].is_empty() { s.cfg.bot = v[0].clone(); }
+                    if !v[1].is_empty() { s.cfg.channel = v[1].clone(); }
+                    if !v[2].is_empty() && v[2] != s.cfg.token { s.cfg.token = v[2].clone(); s.cfg.refresh.clear(); }
+                    s.cfg.client_id = v[3].clone();
                     s.cfg.save();
+                })))
+                .child(Button::new("tw").primary().label("Connecter Twitch").on_click(cx.listener(|t, _, w, cx| {
+                    let id = t.conn[3].read(cx).value().trim().to_string();
+                    { let mut s = t.st.lock().unwrap(); s.cfg.client_id = id; s.cfg.save(); }
+                    t.conn[2].update(cx, |i, cx| i.set_value(String::new(), w, cx));
+                    t.tab = 0;
+                    connect(t.st.clone());
+                    cx.notify()
                 })))
                 .child("Overlay OBS (source navigateur 800×600) : http://127.0.0.1:4747")
                 .child(Button::new("cp").label("Copier l'URL").on_click(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string("http://127.0.0.1:4747".into())))),

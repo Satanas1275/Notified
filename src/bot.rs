@@ -7,7 +7,7 @@ pub struct Rule { pub trigger: String, pub reply: String, pub alert: String, pub
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
-pub struct Config { pub bot: String, pub channel: String, pub token: String, pub rules: Vec<Rule> }
+pub struct Config { pub bot: String, pub channel: String, pub token: String, pub client_id: String, pub refresh: String, pub rules: Vec<Rule> }
 
 fn path() -> std::path::PathBuf { dirs::config_dir().unwrap_or_default().join("notified.json") }
 impl Config {
@@ -20,7 +20,7 @@ impl Config {
 }
 
 #[derive(Default)]
-pub struct State { pub cfg: Config, pub log: Vec<String>, pub subs: u32, pub follows: u32, chat: Option<mpsc::Sender<String>>, n: u64, event: serde_json::Value, sound: String, image: String, font: String }
+pub struct State { pub cfg: Config, pub log: Vec<String>, pub open: Option<String>, pub subs: u32, pub follows: u32, chat: Option<mpsc::Sender<String>>, n: u64, event: serde_json::Value, sound: String, image: String, font: String }
 pub type Shared = Arc<Mutex<State>>;
 
 impl State { pub fn log(&mut self, s: impl Into<String>) { self.log.insert(0, s.into()); self.log.truncate(50); } }
@@ -210,4 +210,63 @@ fn eventsub(st: &Shared) -> std::result::Result<(), Box<dyn std::error::Error>> 
             _ => {}
         }
     }
+}
+
+const OAUTH: &str = "https://id.twitch.tv/oauth2/";
+const SCOPES: &str = "chat:read chat:edit moderator:read:followers";
+
+fn store(st: &Shared, v: &serde_json::Value) {
+    let mut s = st.lock().unwrap();
+    s.cfg.token = v["access_token"].as_str().unwrap_or_default().into();
+    s.cfg.refresh = v["refresh_token"].as_str().unwrap_or_default().into();
+    s.cfg.save();
+}
+
+/// Connexion par code d'appareil : pas de secret à embarquer.
+pub fn connect(st: Shared) {
+    std::thread::spawn(move || {
+        let run = || -> std::result::Result<(), Box<dyn std::error::Error>> {
+            let id = st.lock().unwrap().cfg.client_id.clone();
+            let d = json(ureq::post(&format!("{OAUTH}device")).send_form(&[("client_id", &id), ("scopes", SCOPES)])?)?;
+            {
+                let mut s = st.lock().unwrap();
+                s.open = d["verification_uri"].as_str().map(String::from);
+                s.log(format!("Autorise le compte du bot dans le navigateur, code {}", d["user_code"].as_str().unwrap_or("?")));
+            }
+            let code = d["device_code"].as_str().ok_or("pas de code")?;
+            for _ in 0..d["expires_in"].as_u64().unwrap_or(600) / 5 {
+                std::thread::sleep(Duration::from_secs(5));
+                let r = ureq::post(&format!("{OAUTH}token")).send_form(&[("client_id", &id), ("device_code", code), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]);
+                let Ok(r) = r else { continue };
+                store(&st, &json(r)?);
+                let token = st.lock().unwrap().cfg.token.clone();
+                let me = json(ureq::get(&format!("{OAUTH}validate")).set("Authorization", &format!("OAuth {token}")).call()?)?;
+                let login = me["login"].as_str().unwrap_or_default().to_string();
+                let mut s = st.lock().unwrap();
+                if s.cfg.bot.is_empty() { s.cfg.bot = login.clone(); }
+                if s.cfg.channel.is_empty() { s.cfg.channel = login.clone(); }
+                s.cfg.save();
+                s.log(format!("Connecté : {login}"));
+                return Ok(());
+            }
+            Err("code expiré".into())
+        };
+        if let Err(e) = run() { st.lock().unwrap().log(format!("Connexion Twitch : {e}")); }
+    });
+}
+
+pub fn refresher(st: Shared) {
+    std::thread::spawn(move || loop {
+        let c = st.lock().unwrap().cfg.clone();
+        let mut wait = 3 * 3600;
+        if !c.refresh.is_empty() {
+            let r = ureq::post(&format!("{OAUTH}token")).timeout(Duration::from_secs(10))
+                .send_form(&[("client_id", &c.client_id), ("refresh_token", &c.refresh), ("grant_type", "refresh_token")]);
+            match r.map_err(Into::into).and_then(json) {
+                Ok(v) => store(&st, &v),
+                Err(e) => { st.lock().unwrap().log(format!("Jeton : {e}")); wait = 60; }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(wait));
+    });
 }
