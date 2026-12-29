@@ -4,9 +4,12 @@ use gpui::{prelude::*, *};
 use gpui_component::{button::*, input::{Input, InputState}, *};
 use std::time::{Duration, Instant};
 
-const LABELS: [&str; 14] = ["Déclencheur (!discord, follow, sub, resub, gift, raid, bits)", "Réponse chat", "Texte de l'alerte", "Couleur du texte", "Couleur du fond", "Taille (px)", "Durée (s)", "Fichier son", "Requête web (URL)", "Code Node.js", "Image ou GIF (URL https)", "Animation (fondu, pop, glisse)", "Position (haut, centre, bas)", "Police"];
-
-struct Ui { st: Shared, tab: usize, edit: Option<usize>, rule: Vec<Entity<InputState>>, conn: Vec<Entity<InputState>>, minutes: Entity<InputState>, goal: Entity<InputState>, chrono: Option<Instant>, elapsed: Duration, timer: Option<Instant> }
+const LABELS: [&str; 21] = ["Nom", "Déclencheur (ou tape !commande)", "Titre ({username} {tier} {months} {bits} {viewers})", "Sous-titre", "Image ou GIF (fichier ou URL)", "Son (fichier)", "Volume (0-100)", "Durée (s)", "X (0-800)", "Y (0-600)", "Largeur (px)", "Police (nom ou fichier)", "Taille du texte", "Couleur du texte", "Couleur du fond", "Opacité du fond (0-100)", "Alignement (gauche, centre, droite)", "Animation (fondu, pop, glisse)", "Réponse dans le chat", "Requête web (URL)", "Code Node.js"];
+const TRIGGERS: [&str; 8] = ["follow", "sub", "resub", "gift", "bits", "raid", "sub-prime", "resub-prime"];
+struct Drag;
+struct Empty;
+impl Render for Empty { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div() } }
+struct Ui { st: Shared, tab: usize, edit: Option<usize>, off: bool, rule: Vec<Entity<InputState>>, conn: Vec<Entity<InputState>>, minutes: Entity<InputState>, goal: Entity<InputState>, chrono: Option<Instant>, elapsed: Duration, timer: Option<Instant> }
 
 fn input(label: &'static str, v: &str, window: &mut Window, cx: &mut Context<Ui>) -> Entity<InputState> {
     let v = v.to_string();
@@ -33,18 +36,45 @@ impl Ui {
         let token = c.token.clone();
         conn.push(cx.new(|cx| { let mut i = InputState::new(window, cx).placeholder("Jeton OAuth").masked(true); i.set_value(token, window, cx); i }));
         let rule = LABELS.iter().map(|l| input(l, "", window, cx)).collect();
-        Ui { st, tab: 0, edit: None, rule, conn, minutes: input("Minutes", "5", window, cx), goal: input("Objectif de subs", "10", window, cx), chrono: None, elapsed: Duration::ZERO, timer: None }
+        Ui { st, tab: 0, edit: None, off: false, rule, conn, minutes: input("Minutes", "5", window, cx), goal: input("Objectif de subs", "10", window, cx), chrono: None, elapsed: Duration::ZERO, timer: None }
     }
     fn open(&mut self, i: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.edit = i;
         let r = i.and_then(|i| self.st.lock().unwrap().cfg.rules.get(i).cloned()).unwrap_or_default();
-        let v = [r.trigger, r.reply, r.alert, r.color, r.bg, r.size, r.secs, r.sound, r.url, r.js, r.image, r.anim, r.pos, r.font];
+        self.off = r.off;
+        let v = [r.name, r.trigger, r.alert, r.sub, r.image, r.sound, r.volume, r.secs, r.x, r.y, r.w, r.font, r.size, r.color, r.bg, r.opacity, r.align, r.anim, r.reply, r.url, r.js];
         for (e, v) in self.rule.iter().zip(v) { e.update(cx, |s, cx| s.set_value(v, window, cx)); }
         cx.notify();
     }
     fn form(&self, cx: &App) -> Rule {
         let v = |i: usize| self.rule[i].read(cx).value().trim().to_string();
-        Rule { trigger: v(0), reply: v(1), alert: v(2), color: v(3), bg: v(4), size: v(5), secs: v(6), sound: v(7), url: v(8), js: v(9), image: v(10), anim: v(11), pos: v(12), font: v(13) }
+        Rule { off: self.off, name: v(0), trigger: v(1), alert: v(2), sub: v(3), image: v(4), sound: v(5), volume: v(6), secs: v(7), x: v(8), y: v(9), w: v(10), font: v(11), size: v(12), color: v(13), bg: v(14), opacity: v(15), align: v(16), anim: v(17), reply: v(18), url: v(19), js: v(20) }
+    }
+    fn set(&self, i: usize, v: String, window: &mut Window, cx: &mut Context<Self>) { self.rule[i].update(cx, |s, cx| s.set_value(v, window, cx)); }
+    fn pick(&self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(p))) = rx.await { if let Some(p) = p.first() { let p = p.display().to_string(); let _ = this.update_in(cx, |t, w, cx| t.set(i, p, w, cx)); } }
+        }).detach();
+    }
+    fn field(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let row = h_flex().gap_2().child(div().flex_1().child(Input::new(&self.rule[i])));
+        let row = if [4, 5, 11].contains(&i) { row.child(Button::new(("pick", i)).label("Parcourir").on_click(cx.listener(move |t, _, w, cx| t.pick(i, w, cx)))) } else { row };
+        v_flex().child(LABELS[i]).child(row)
+    }
+    fn preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let r = self.form(cx);
+        let (x, y, w) = (r.x.parse::<f32>().unwrap_or(200.), r.y.parse::<f32>().unwrap_or(30.), r.w.parse::<f32>().unwrap_or(400.));
+        div().id("prev").relative().w(px(400.)).h(px(300.)).bg(rgb(0x111111))
+            .on_drag_move::<Drag>(cx.listener(|t, e: &DragMoveEvent<Drag>, win, cx| {
+                let p = e.event.position - e.bounds.origin;
+                t.set(8, format!("{}", (f32::from(p.x) * 2.).clamp(0., 800.) as u32), win, cx);
+                t.set(9, format!("{}", (f32::from(p.y) * 2.).clamp(0., 600.) as u32), win, cx);
+                cx.notify()
+            }))
+            .child(div().id("box").absolute().left(px(x / 2.)).top(px(y / 2.)).w(px(w / 2.)).p_2().bg(rgb(0x6441a5)).text_color(rgb(0xffffff)).cursor_move()
+                .child(r.alert.replace("{username}", "TestUser")).child(r.sub)
+                .on_drag(Drag, |_, _, _, cx| cx.new(|_| Empty)))
     }
 }
 
@@ -77,9 +107,19 @@ impl Render for Ui {
                 h_flex().items_start().gap_4()
                     .child(v_flex().w(px(200.)).gap_1()
                         .child(Button::new("new").primary().label("+ Nouvelle").on_click(cx.listener(|t, _, w, cx| t.open(None, w, cx))))
-                        .children(rules.into_iter().enumerate().map(|(i, r)| Button::new(("r", i)).label(r.trigger).on_click(cx.listener(move |t, _, w, cx| t.open(Some(i), w, cx))))))
+                        .children(rules.into_iter().enumerate().map(|(i, r)| Button::new(("r", i)).label(format!("{}{}", if r.off { "⏸ " } else { "" }, if r.name.is_empty() { r.trigger } else { r.name })).on_click(cx.listener(move |t, _, w, cx| t.open(Some(i), w, cx))))))
                     .child(v_flex().flex_1().gap_2()
-                        .children(self.rule.iter().zip(LABELS).map(|(e, l)| v_flex().child(l).child(Input::new(e))))
+                        .child(Button::new("on").label(if self.off { "Désactivée" } else { "Activée" }).on_click(cx.listener(|t, _, _, cx| { t.off = !t.off; cx.notify() })))
+                        .child(div().text_xl().child("1. Quand"))
+                        .child(self.field(0, cx)).child(self.field(1, cx))
+                        .child(h_flex().flex_wrap().gap_1().children(TRIGGERS.iter().enumerate().map(|(i, n)| Button::new(("tr", i)).label(*n).on_click(cx.listener(move |t, _, w, cx| t.set(1, TRIGGERS[i].into(), w, cx))))))
+                        .child(div().text_xl().child("2. À l'écran (glisse la boîte pour la placer)"))
+                        .child(self.preview(cx))
+                        .children((2..8).map(|i| self.field(i, cx)).collect::<Vec<_>>())
+                        .child(div().text_xl().child("3. Style"))
+                        .children((8..18).map(|i| self.field(i, cx)).collect::<Vec<_>>())
+                        .child(div().text_xl().child("4. Actions (facultatif)"))
+                        .children((18..21).map(|i| self.field(i, cx)).collect::<Vec<_>>())
                         .child(h_flex().gap_2()
                             .child(Button::new("save").primary().label("Enregistrer").on_click(cx.listener(|t, _, _, cx| {
                                 let r = t.form(cx);
@@ -91,7 +131,7 @@ impl Render for Ui {
                             })))
                             .child(Button::new("test").label("Tester").on_click(cx.listener(|t, _, _, cx| {
                                 let (tx, rx) = std::sync::mpsc::channel();
-                                fire(&t.st, t.form(cx), "TestUser".into(), "test".into(), tx);
+                                fire(&t.st, t.form(cx), "TestUser".into(), "3".into(), "1".into(), tx);
                                 let st = t.st.clone();
                                 std::thread::spawn(move || for m in rx { st.lock().unwrap().log(format!("(test) {m}")) });
                             })))
@@ -107,7 +147,8 @@ impl Render for Ui {
                     s.cfg.bot = v[0].clone(); s.cfg.channel = v[1].clone(); s.cfg.token = v[2].clone();
                     s.cfg.save();
                 })))
-                .child("Overlay OBS : http://127.0.0.1:4747"),
+                .child("Overlay OBS (source navigateur 800×600) : http://127.0.0.1:4747")
+                .child(Button::new("cp").label("Copier l'URL").on_click(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string("http://127.0.0.1:4747".into())))),
         };
         v_flex().size_full().p_4().gap_4().child(tabs).child(div().id("body").flex_1().overflow_y_scroll().child(body))
     }

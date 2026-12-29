@@ -3,7 +3,7 @@ use std::{collections::HashMap, io::*, net::*, process::Command, sync::{mpsc, Ar
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
-pub struct Rule { pub trigger: String, pub reply: String, pub alert: String, pub color: String, pub bg: String, pub size: String, pub secs: String, pub sound: String, pub url: String, pub js: String, pub image: String, pub anim: String, pub pos: String, pub font: String }
+pub struct Rule { pub trigger: String, pub reply: String, pub alert: String, pub color: String, pub bg: String, pub size: String, pub secs: String, pub sound: String, pub url: String, pub js: String, pub image: String, pub anim: String, pub font: String, pub name: String, pub off: bool, pub sub: String, pub x: String, pub y: String, pub w: String, pub opacity: String, pub align: String, pub volume: String }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
@@ -20,23 +20,25 @@ impl Config {
 }
 
 #[derive(Default)]
-pub struct State { pub cfg: Config, pub log: Vec<String>, pub subs: u32, pub follows: u32, chat: Option<mpsc::Sender<String>>, n: u64, event: serde_json::Value, sound: String }
+pub struct State { pub cfg: Config, pub log: Vec<String>, pub subs: u32, pub follows: u32, chat: Option<mpsc::Sender<String>>, n: u64, event: serde_json::Value, sound: String, image: String, font: String }
 pub type Shared = Arc<Mutex<State>>;
 
 impl State { pub fn log(&mut self, s: impl Into<String>) { self.log.insert(0, s.into()); self.log.truncate(50); } }
 
-pub fn fire(st: &Shared, r: Rule, user: String, args: String, tx: mpsc::Sender<String>) {
+pub fn fire(st: &Shared, r: Rule, user: String, args: String, tier: String, tx: mpsc::Sender<String>) {
     let st = st.clone();
     std::thread::spawn(move || {
-        let fill = |s: &str| s.replace("{user}", &user).replace("{args}", &args);
+        let fill = |s: &str| { let mut t = s.replace("{user}", &user).replace("{username}", &user).replace("{tier}", &tier); for k in ["{args}", "{months}", "{bits}", "{viewers}"] { t = t.replace(k, &args); } t };
         if !r.reply.is_empty() { let _ = tx.send(fill(&r.reply)); }
         if !r.alert.is_empty() || !r.sound.is_empty() || !r.image.is_empty() {
             let mut s = st.lock().unwrap();
             s.n += 1;
-            s.sound = r.sound.clone();
+            s.sound = r.sound.clone(); s.image = r.image.clone(); s.font = r.font.clone();
             let or = |v: &str, d: &str| if v.is_empty() { d.to_string() } else { v.to_string() };
             s.event = serde_json::json!({"n": s.n, "text": fill(&r.alert), "color": or(&r.color, "#fff"), "bg": or(&r.bg, "#222"),
-                "size": r.size.parse::<u32>().unwrap_or(36), "secs": r.secs.parse::<u32>().unwrap_or(5), "sound": !r.sound.is_empty(), "image": r.image, "anim": r.anim, "pos": r.pos, "font": r.font});
+                "size": r.size.parse::<u32>().unwrap_or(36), "secs": r.secs.parse::<u32>().unwrap_or(5), "sound": !r.sound.is_empty(), "image": if r.image.starts_with("http") { r.image.clone() } else if r.image.is_empty() { String::new() } else { format!("/i?{}", s.n) },
+                "sub": fill(&r.sub), "x": r.x.parse::<u32>().unwrap_or(200), "y": r.y.parse::<u32>().unwrap_or(30), "w": r.w.parse::<u32>().unwrap_or(400),
+                "opacity": r.opacity.parse::<u32>().unwrap_or(100), "align": r.align, "volume": r.volume.parse::<u32>().unwrap_or(100), "fontfile": r.font.contains(['/', '\\']), "anim": r.anim, "font": r.font});
         }
         if !r.url.is_empty() {
             let enc = |v: &str| v.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
@@ -69,6 +71,11 @@ pub fn overlay(st: Shared) {
                 ("application/json", if s.n == 0 { br#"{"n":0}"#.to_vec() } else { s.event.to_string().into_bytes() })
             } else if req.starts_with("GET /s") {
                 let p = st.lock().unwrap().sound.clone();
+                ("application/octet-stream", std::fs::read(p).unwrap_or_default())
+            } else if req.starts_with("GET /i") || req.starts_with("GET /f") {
+                let s = st.lock().unwrap();
+                let p = if req.starts_with("GET /i") { s.image.clone() } else { s.font.clone() };
+                drop(s);
                 ("application/octet-stream", std::fs::read(p).unwrap_or_default())
             } else { ("text/html", include_bytes!("overlay.html").to_vec()) };
             let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -128,18 +135,23 @@ fn session(st: &Shared) -> std::result::Result<(), Box<dyn std::error::Error>> {
             } else if rest.contains(" USERNOTICE ") {
                 let kind = match tag("msg-id").as_str() { "sub" => "sub", "resub" => "resub", "subgift" => "gift", "raid" => "raid", _ => continue };
                 if kind != "raid" { st.lock().unwrap().subs += 1; }
-                (kind.to_string(), tag("msg-param-recipient-display-name"))
+                let mut kind = kind.to_string();
+                let prime = format!("{kind}-prime");
+                if tag("msg-param-sub-plan") == "Prime" && st.lock().unwrap().cfg.rules.iter().any(|r| !r.off && r.trigger == prime) { kind = prime; }
+                let arg = if kind == "gift" { tag("msg-param-recipient-display-name") } else if kind == "raid" { tag("msg-param-viewerCount") } else { tag("msg-param-cumulative-months") };
+                (kind, arg)
             } else {
                 if rest.contains(" NOTICE ") { st.lock().unwrap().log(rest.to_string()); }
                 continue;
             };
             if user.is_empty() { user = "quelqu'un".into(); }
-            let rule = st.lock().unwrap().cfg.rules.iter().find(|r| r.trigger.to_lowercase() == trigger).cloned();
+            let rule = st.lock().unwrap().cfg.rules.iter().find(|r| !r.off && r.trigger.to_lowercase() == trigger).cloned();
             if let Some(r) = rule {
                 if trigger.starts_with('!') && last.get(&trigger).is_some_and(|t| t.elapsed() < Duration::from_secs(3)) { continue; }
                 last.insert(trigger.clone(), Instant::now());
                 st.lock().unwrap().log(format!("{user} : {trigger}"));
-                fire(st, r, user, args, tx.clone());
+                let tier = match tag("msg-param-sub-plan").as_str() { "2000" => "2", "3000" => "3", "Prime" => "Prime", _ => "1" }.to_string();
+                fire(st, r, user, args, tier, tx.clone());
             }
         }
     }
@@ -190,9 +202,9 @@ fn eventsub(st: &Shared) -> std::result::Result<(), Box<dyn std::error::Error>> 
                     let mut s = st.lock().unwrap();
                     s.follows += 1;
                     s.log(format!("{user} : follow"));
-                    (s.cfg.rules.iter().find(|r| r.trigger.eq_ignore_ascii_case("follow")).cloned(), s.chat.clone())
+                    (s.cfg.rules.iter().find(|r| !r.off && r.trigger.eq_ignore_ascii_case("follow")).cloned(), s.chat.clone())
                 };
-                if let Some(r) = rule { fire(st, r, user, String::new(), tx.unwrap_or_else(|| mpsc::channel().0)); }
+                if let Some(r) = rule { fire(st, r, user, String::new(), String::new(), tx.unwrap_or_else(|| mpsc::channel().0)); }
             }
             Some("session_reconnect") => return Ok(()),
             _ => {}

@@ -1,12 +1,8 @@
-<!doctype html><meta charset=utf-8><style>
-body{margin:0;height:100vh;display:flex;justify-content:center;align-items:flex-start;font:700 16px sans-serif;text-align:center}
-#a{display:none;margin:24px;padding:24px;border-radius:16px}img{display:block;max-width:360px;margin:auto}
-@keyframes fondu{from{opacity:0}}@keyframes pop{from{transform:scale(.2)}}@keyframes glisse{from{transform:translateY(-120%)}}
-</style><div id=a></div><script>
+<!doctype html><meta charset=utf-8><style>body{margin:0;width:800px;height:600px;overflow:hidden;font:700 16px sans-serif}#a{position:absolute;display:none;box-sizing:border-box;padding:16px;border-radius:16px}img{display:block;max-width:100%;max-height:300px;margin:auto}small{display:block;font-size:.6em}
+@keyframes fondu{from{opacity:0}}@keyframes pop{from{transform:scale(.2)}}@keyframes glisse{from{transform:translateY(-120%)}}</style><div id=a></div><script>
 let n=-1,t;setInterval(async()=>{let e=await(await fetch('/e')).json();if(n<0){n=e.n;return}if(e.n==n)return;n=e.n;
-a.textContent=e.text;if(e.image){let i=new Image;i.src=e.image;a.prepend(i)}
-a.style.cssText=`display:block;color:${e.color};background:${e.bg};font-size:${e.size}px`;
-a.style.fontFamily=e.font;a.style.animation=(e.anim||'fondu')+' .5s';
-document.body.style.alignItems={centre:'center',bas:'flex-end'}[e.pos]||'flex-start';
-if(e.sound)new Audio('/s?'+n).play();clearTimeout(t);t=setTimeout(()=>a.style.display='none',e.secs*1000)},500)
+a.textContent=e.text;let s=document.createElement('small');s.textContent=e.sub;a.append(s);if(e.image){let i=new Image;i.src=e.image;a.prepend(i)}
+a.style.cssText=`display:block;left:${e.x}px;top:${e.y}px;width:${e.w}px;color:${e.color};font-size:${e.size}px;background:color-mix(in srgb,${e.bg} ${e.opacity}%,transparent);text-align:${{gauche:'left',droite:'right'}[e.align]||'center'}`;
+let f=e.font;if(e.fontfile){f='f'+n;document.fonts.add(new FontFace(f,'url(/f?'+n+')'))}a.style.fontFamily=f;a.style.animation=(e.anim||'fondu')+' .5s';
+if(e.sound){let o=new Audio('/s?'+n);o.volume=Math.min(e.volume,100)/100;o.play()}clearTimeout(t);t=setTimeout(()=>a.style.display='none',e.secs*1000)},500)
 </script>
