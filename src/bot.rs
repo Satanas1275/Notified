@@ -7,7 +7,7 @@ pub struct Rule { pub trigger: String, pub reply: String, pub alert: String, pub
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
-pub struct Config { pub bot: String, pub channel: String, pub token: String, pub client_id: String, pub refresh: String, pub rules: Vec<Rule> }
+pub struct Config { pub bot: String, pub channel: String, pub token: String, pub client_id: String, pub refresh: String, pub rules: Vec<Rule>, pub nodes: Vec<crate::graph::Node> }
 
 fn path() -> std::path::PathBuf { dirs::config_dir().unwrap_or_default().join("notified.json") }
 impl Config {
@@ -146,12 +146,14 @@ fn session(st: &Shared) -> std::result::Result<(), Box<dyn std::error::Error>> {
             };
             if user.is_empty() { user = "quelqu'un".into(); }
             let rule = st.lock().unwrap().cfg.rules.iter().find(|r| !r.off && r.trigger.to_lowercase() == trigger).cloned();
-            if let Some(r) = rule {
+            let in_graph = st.lock().unwrap().cfg.nodes.iter().any(|n| n.kind == 0 && n.text.trim().eq_ignore_ascii_case(&trigger));
+            if rule.is_some() || in_graph {
                 if trigger.starts_with('!') && last.get(&trigger).is_some_and(|t| t.elapsed() < Duration::from_secs(3)) { continue; }
                 last.insert(trigger.clone(), Instant::now());
                 st.lock().unwrap().log(format!("{user} : {trigger}"));
                 let tier = match tag("msg-param-sub-plan").as_str() { "2000" => "2", "3000" => "3", "Prime" => "Prime", _ => "1" }.to_string();
-                fire(st, r, user, args, tier, tx.clone());
+                crate::graph::run(st, &trigger, user.clone(), args.clone(), tier.clone(), tx.clone());
+                if let Some(r) = rule { fire(st, r, user, args, tier, tx.clone()); }
             }
         }
     }
@@ -204,7 +206,9 @@ fn eventsub(st: &Shared) -> std::result::Result<(), Box<dyn std::error::Error>> 
                     s.log(format!("{user} : follow"));
                     (s.cfg.rules.iter().find(|r| !r.off && r.trigger.eq_ignore_ascii_case("follow")).cloned(), s.chat.clone())
                 };
-                if let Some(r) = rule { fire(st, r, user, String::new(), String::new(), tx.unwrap_or_else(|| mpsc::channel().0)); }
+                let tx = tx.unwrap_or_else(|| mpsc::channel().0);
+                crate::graph::run(st, "follow", user.clone(), String::new(), String::new(), tx.clone());
+                if let Some(r) = rule { fire(st, r, user, String::new(), String::new(), tx); }
             }
             Some("session_reconnect") => return Ok(()),
             _ => {}

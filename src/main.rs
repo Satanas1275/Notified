@@ -1,4 +1,5 @@
 mod bot;
+mod graph;
 use crate::bot::*;
 use gpui::{prelude::*, *};
 use gpui_component::{button::*, input::{Input, InputState}, *};
@@ -9,7 +10,7 @@ const TRIGGERS: [&str; 8] = ["follow", "sub", "resub", "gift", "bits", "raid", "
 struct Drag;
 struct Empty;
 impl Render for Empty { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div() } }
-struct Ui { st: Shared, tab: usize, edit: Option<usize>, off: bool, rule: Vec<Entity<InputState>>, conn: Vec<Entity<InputState>>, minutes: Entity<InputState>, goal: Entity<InputState>, chrono: Option<Instant>, elapsed: Duration, timer: Option<Instant> }
+struct Ui { st: Shared, tab: usize, edit: Option<usize>, off: bool, more: bool, selected: Option<usize>, linking: Option<usize>, node: Entity<InputState>, rule: Vec<Entity<InputState>>, conn: Vec<Entity<InputState>>, minutes: Entity<InputState>, goal: Entity<InputState>, chrono: Option<Instant>, elapsed: Duration, timer: Option<Instant> }
 
 fn input(label: &'static str, v: &str, window: &mut Window, cx: &mut Context<Ui>) -> Entity<InputState> {
     let v = v.to_string();
@@ -38,7 +39,7 @@ impl Ui {
         conn.push(cx.new(|cx| { let mut i = InputState::new(window, cx).placeholder("Jeton OAuth").masked(true); i.set_value(token, window, cx); i }));
         conn.push(input("Client ID de ton application Twitch", &c.client_id, window, cx));
         let rule = LABELS.iter().map(|l| input(l, "", window, cx)).collect();
-        Ui { st, tab: 0, edit: None, off: false, rule, conn, minutes: input("Minutes", "5", window, cx), goal: input("Objectif de subs", "10", window, cx), chrono: None, elapsed: Duration::ZERO, timer: None }
+        Ui { st, tab: 0, edit: None, off: false, more: false, selected: None, linking: None, node: input("Contenu du bloc", "", window, cx), rule, conn, minutes: input("Minutes", "5", window, cx), goal: input("Objectif de subs", "10", window, cx), chrono: None, elapsed: Duration::ZERO, timer: None }
     }
     fn open(&mut self, i: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.edit = i;
@@ -84,11 +85,12 @@ impl Render for Ui {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let url = self.st.lock().unwrap().open.take();
         if let Some(u) = url { cx.open_url(&u); }
-        let tabs = h_flex().gap_2().children(["En direct", "Règles", "Connexion"].into_iter().enumerate().map(|(i, n)| {
+        let tabs = h_flex().gap_2().children(["En direct", "Notifs et commandes", "Connexion", "Blueprint"].into_iter().enumerate().map(|(i, n)| {
             let b = Button::new(("tab", i)).label(n).on_click(cx.listener(move |t, _, _, cx| { t.tab = i; cx.notify() }));
             if i == self.tab { b.primary() } else { b }
         }));
         let body = match self.tab {
+            3 => self.blueprint(cx),
             0 => {
                 let (subs, follows, log) = { let s = self.st.lock().unwrap(); (s.subs, s.follows, s.log.clone()) };
                 let run = self.elapsed + self.chrono.map_or(Duration::ZERO, |t| t.elapsed());
@@ -119,11 +121,14 @@ impl Render for Ui {
                         .child(h_flex().flex_wrap().gap_1().children(TRIGGERS.iter().enumerate().map(|(i, n)| Button::new(("tr", i)).label(*n).on_click(cx.listener(move |t, _, w, cx| t.set(1, TRIGGERS[i].into(), w, cx))))))
                         .child(div().text_xl().child("2. À l'écran (glisse la boîte pour la placer)"))
                         .child(self.preview(cx))
-                        .children((2..8).map(|i| self.field(i, cx)).collect::<Vec<_>>())
-                        .child(div().text_xl().child("3. Style"))
+                        .children([2, 3, 4, 5].map(|i| self.field(i, cx)))
+                        .child(self.field(18, cx))
+                        .child(Button::new("more").label(if self.more { "▾ Masquer les options" } else { "▸ Plus d'options" }).on_click(cx.listener(|t, _, _, cx| { t.more = !t.more; cx.notify() })))
+                        .children((self.more).then(|| v_flex().gap_2().children([6, 7].map(|i| self.field(i, cx)))
+                        .child(div().text_xl().child("Style"))
                         .children((8..18).map(|i| self.field(i, cx)).collect::<Vec<_>>())
-                        .child(div().text_xl().child("4. Actions (facultatif)"))
-                        .children((18..21).map(|i| self.field(i, cx)).collect::<Vec<_>>())
+                        .child(div().text_xl().child("Actions avancées"))
+                        .children([19, 20].map(|i| self.field(i, cx)))))
                         .child(h_flex().gap_2()
                             .child(Button::new("save").primary().label("Enregistrer").on_click(cx.listener(|t, _, _, cx| {
                                 let r = t.form(cx);
